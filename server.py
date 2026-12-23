@@ -1716,6 +1716,58 @@ def language_check(app: str = 'all') -> str:
     return out(res)
 
 
+def stream_name(x: dict) -> str:
+    return ' '.join(str(v) for v in (x.get('extendedDisplayTitle') or x.get('displayTitle') or '', x.get('title') or '') if v)
+
+
+def best_tracks(streams: list[dict], codes: set[str]) -> tuple[dict | None, dict | None]:
+    """(audio in one of these languages, full English subtitles): commentary is never picked, nor are subtitles for signs only."""
+    audio = [x for x in streams if x['streamType'] == 2 and x.get('languageCode') in codes and 'comment' not in stream_name(x).lower()]
+    subs = [x for x in streams if x['streamType'] == 3 and x.get('languageCode') == 'eng' and not x.get('forced')
+            and not re.search(r'\b(signs?|songs?|forced|comment\w*)\b', stream_name(x), re.I)]
+    audio.sort(key=lambda x: (-(x.get('channels') or 0), x.get('index') or 0))
+    subs.sort(key=lambda x: (bool(x.get('hearingImpaired')) or 'sdh' in stream_name(x).lower() or 'dub' in stream_name(x).lower(), bool(x.get('key')), x.get('index') or 0))
+    return (audio or [None])[0], (subs or [None])[0]
+
+
+@tool()
+def plex_tracks(language: str = 'Japanese', plex_id: int = 0, confirm: bool = False) -> str:
+    """Which audio and subtitles Plex will play for the server owner, for movies made in this language (or one, by plex_id): lists those
+    that would not play original audio with English subtitles though the file has them ('fixable'), and those whose file lacks one ('lacking').
+    confirm=True picks the right tracks for the fixable ones. That sets the owner's choice only; no file changes."""
+    codes = set(LANGS.get(language, '').split())
+    if not codes:
+        raise ValueError('language must be one of ' + ', '.join(sorted(LANGS)))
+    px = {guids(x).get('tmdb'): x['ratingKey'] for x in plex('/library/sections/%s/all?includeGuids=1' % section('movie')).get('Metadata', [])}
+    keys = [str(plex_id)] if plex_id else [px[str(m['tmdbId'])] for m in call('radarr', '/movie')
+                                           if (m.get('originalLanguage') or {}).get('name') == language and str(m['tmdbId']) in px]
+    fixable, lacking, fine = [], [], 0
+    for i in range(0, len(keys), 50):
+        for m in plex('/library/metadata/' + ','.join(keys[i:i + 50])).get('Metadata', []):
+            for part in (q for d in m.get('Media', []) for q in d['Part']):
+                st = part.get('Stream', [])
+                a, sub = best_tracks(st, codes)
+                on = {k: next((x for x in st if x['streamType'] == k and x.get('selected')), None) for k in (2, 3)}
+                row = {'plex_id': m['ratingKey'], 'title': '%s (%s)' % (m['title'], m.get('year')),
+                       'plays': '%s, subtitles %s' % (stream_name(on[2]) if on[2] else 'no audio picked', stream_name(on[3]) if on[3] else 'off')}
+                if not a or not sub:
+                    lacking.append({**row, 'lacks': ' and '.join(x for x in ('' if a else language + ' audio', '' if sub else 'English subtitles') if x),
+                                    'audio': [stream_name(x) for x in st if x['streamType'] == 2], 'subtitles': [stream_name(x) for x in st if x['streamType'] == 3][:8]})
+                want = {'audioStreamID': a and (on[2] or {}).get('languageCode') not in codes and a['id'],
+                        'subtitleStreamID': sub and (a or (on[2] or {}).get('languageCode') != 'eng') and (on[3] or {}).get('languageCode') != 'eng' and sub['id']}
+                want = {k: v for k, v in want.items() if v}
+                if not want:
+                    fine += bool(a and sub)
+                    continue
+                row['would_play'] = '%s, subtitles %s' % (stream_name(a or on[2] or {}), stream_name(sub or on[3] or {}) or 'off')
+                if confirm:
+                    plex('/library/parts/%s?%s&allParts=1' % (part['id'], urllib.parse.urlencode(want)), 'PUT')
+                    now = {x['id'] for q in plex('/library/metadata/%s' % m['ratingKey'])['Metadata'][0]['Media'] for z in q['Part'] for x in z.get('Stream', []) if x.get('selected')}
+                    row['set'] = 'done' if set(want.values()) <= now else 'NOT CONFIRMED'
+                fixable.append(row)
+    return out({'right_already': fine, 'fixed' if confirm else 'fixable': fixable, 'lacking': lacking})
+
+
 def subtitle_search(key: Any, language: str) -> list[dict]:
     """Subtitles Plex's own search offers for a movie or episode, best first."""
     found = [x for x in (plex('/library/metadata/%s/subtitles?language=%s' % (key, urllib.parse.quote(language))) or {}).get('Stream', []) if x.get('key')]

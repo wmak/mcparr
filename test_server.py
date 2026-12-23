@@ -548,6 +548,23 @@ for path, good in (('/data/M/a.mkv', 1), ('/data/torrents/a.mkv', 0), ('/data/..
 # paths translate between an app and Plex by the settings
 s.ROOTS['sonarr'], s.PLEX_ROOTS['sonarr'] = '/tv/', '/media/shows/'
 assert s.in_plex('sonarr', '/tv/Show/a.mkv') == '/media/shows/Show/a.mkv' and s.in_plex('sonarr', '/other/a.mkv') == '/other/a.mkv'
+# which tracks to play: original audio, full English subtitles
+ST = [{'id': 1, 'streamType': 2, 'languageCode': 'eng', 'channels': 6, 'selected': True}, {'id': 2, 'streamType': 2, 'languageCode': 'jpn', 'channels': 2, 'title': 'Commentary'},
+      {'id': 3, 'streamType': 2, 'languageCode': 'jpn', 'channels': 2}, {'id': 4, 'streamType': 3, 'languageCode': 'eng', 'title': 'Signs & Songs'},
+      {'id': 5, 'streamType': 3, 'languageCode': 'eng', 'title': 'SDH'}, {'id': 6, 'streamType': 3, 'languageCode': 'eng'}]
+assert [x['id'] for x in s.best_tracks(ST, {'jpn'})] == [3, 6]
+assert s.best_tracks(ST[:2] + ST[3:4], {'jpn'}) == (None, None)
+PUTS, OLD = [], (s.plex, s.call, dict(s.SECTIONS))
+s.SECTIONS['movie'] = '1'
+s.call = lambda app, path, *a, **k: [{'tmdbId': 7, 'originalLanguage': {'name': 'Japanese'}}]
+def tracks_plex(path, method='GET'):
+    if method == 'PUT': PUTS.append(path); [x.update(selected=x['id'] in (3, 6)) for x in ST]; return None
+    return {'Metadata': [{'ratingKey': '9', 'title': 'Film', 'year': 2000, 'Guid': [{'id': 'tmdb://7'}], 'Media': [{'Part': [{'id': 44, 'Stream': ST}]}]}]}
+s.plex = tracks_plex
+r = json.loads(s.plex_tracks()); assert [x['plex_id'] for x in r['fixable']] == ['9'] and not r['lacking'] and not PUTS
+r = json.loads(s.plex_tracks(confirm=True)); assert r['fixed'][0]['set'] == 'done' and PUTS == ['/library/parts/44?audioStreamID=3&subtitleStreamID=6&allParts=1']
+assert json.loads(s.plex_tracks()) == {'right_already': 1, 'fixable': [], 'lacking': []}
+s.plex, s.call = OLD[:2]; s.SECTIONS.clear(); s.SECTIONS.update(OLD[2])
 # who is watching now, and names in the history
 REAL_PLEX, SESS = s.plex, {'Metadata': [{'grandparentTitle': 'Show', 'title': 'Pilot', 'type': 'episode', 'viewOffset': 600000, 'duration': 2700000,
     'User': {'title': 'ann'}, 'Player': {'state': 'paused', 'title': 'TV', 'product': 'Plex Web', 'local': True, 'address': '192.0.2.7'},
