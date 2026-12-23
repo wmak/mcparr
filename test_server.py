@@ -548,6 +548,16 @@ for path, good in (('/data/M/a.mkv', 1), ('/data/torrents/a.mkv', 0), ('/data/..
 # paths translate between an app and Plex by the settings
 s.ROOTS['sonarr'], s.PLEX_ROOTS['sonarr'] = '/tv/', '/media/shows/'
 assert s.in_plex('sonarr', '/tv/Show/a.mkv') == '/media/shows/Show/a.mkv' and s.in_plex('sonarr', '/other/a.mkv') == '/other/a.mkv'
+# a release only Jackett lists goes to Deluge; never one from a tracker under the seeding rule, and the link stays hidden
+OLD = (s.jackett_rows, s.deluge_rpc, list(s.SEED_TRACKERS)); SENT = []
+s.SEED_TRACKERS[:] = ['strictone']
+s.jackett_rows = lambda q, *a: [{'title': 'A', 'seeders': 9, 'indexer': 'Strict One', 'link': 'magnet:?x=1'}, {'title': 'A', 'seeders': 5, 'indexer': 'Open', 'link': 'magnet:?x=2'},
+                                {'title': 'B', 'seeders': 9, 'indexer': 'Strict One', 'link': 'magnet:?x=3'}]
+s.deluge_rpc = lambda *c: SENT.append(c[0]) or ['hash1']
+assert 'would_add' in s.jackett_grab('q', 'A') and not SENT and 'magnet' not in s.jackett_grab('q', 'A') + s.jackett_search('q')
+assert 'refused' in s.jackett_grab('q', 'B', True) and 'no result' in s.jackett_grab('q', 'C', True) and not SENT
+assert 'hash1' in s.jackett_grab('q', 'A', True) and SENT == [('core.add_torrent_magnet', 'magnet:?x=2', {})]
+s.jackett_rows, s.deluge_rpc = OLD[:2]; s.SEED_TRACKERS[:] = OLD[2]
 # which tracks to play: original audio, full English subtitles
 ST = [{'id': 1, 'streamType': 2, 'languageCode': 'eng', 'channels': 6, 'selected': True}, {'id': 2, 'streamType': 2, 'languageCode': 'jpn', 'channels': 2, 'title': 'Commentary'},
       {'id': 3, 'streamType': 2, 'languageCode': 'jpn', 'channels': 2}, {'id': 4, 'streamType': 3, 'languageCode': 'eng', 'title': 'Signs & Songs'},

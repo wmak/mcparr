@@ -14,6 +14,7 @@ Rules built in:
 """
 from __future__ import annotations
 
+import base64
 import calendar
 import functools
 import itertools
@@ -504,10 +505,8 @@ def releases(app: str, item_id: int, top: int = 15, include_rejected: bool = Tru
     return out({'count': len(rel), **({'read_as_other_titles': '%d left out; other_titles=True shows them' % hidden} if hidden else {}), 'releases': rows})
 
 
-@tool()
-def jackett_search(query: str, indexer: str = 'all', category: str = '', top: int = 20) -> str:
-    """Search Jackett directly (all indexers, or the id of one of them). category: torznab ids like 2000 movies, 5000 TV, 3000 audio. Only for finding what
-    exists; grab through `releases` + `grab` so the app tracks the download."""
+def jackett_rows(query: str, indexer: str = 'all', category: str = '') -> list[dict]:
+    """Jackett's results, best seeded first; `link` (a magnet, or Jackett's own address, which holds its key) is never to be shown."""
     base, key = need(JACKETT, 'JACKETT')
     params = {'apikey': key, 't': 'search', 'q': query}
     if category:
@@ -515,16 +514,58 @@ def jackett_search(query: str, indexer: str = 'all', category: str = '', top: in
     url = '%s/api/v2.0/indexers/%s/results/torznab/api?%s' % (base, indexer, urllib.parse.urlencode(params))
     root = ET.fromstring(urllib.request.urlopen(url, timeout=120).read())
     if root.tag == 'error':
-        return out({'error': root.get('description', '')[:300]})
+        raise RuntimeError('Jackett: ' + root.get('description', '')[:300])
     ns = '{http://torznab.com/schemas/2015/feed}'
     rows = []
     for it in root.findall('.//item'):
         attrs = {a.get('name'): a.get('value') for a in it.findall(ns + 'attr')}
         rows.append({'title': it.findtext('title'), 'mb': round(int(it.findtext('size') or 0) / 1e6),
                      'seeders': int(attrs.get('seeders') or 0), 'indexer': it.findtext('jackettindexer'),
-                     'date': (it.findtext('pubDate') or '')[:16]})
-    rows.sort(key=lambda r: -r['seeders'])
+                     'date': (it.findtext('pubDate') or '')[:16],
+                     'link': attrs.get('magneturl') or it.findtext('link') or ''})
+    return sorted(rows, key=lambda r: -r['seeders'])
+
+
+@tool()
+def jackett_search(query: str, indexer: str = 'all', category: str = '', top: int = 20) -> str:
+    """Search Jackett directly (all indexers, or the id of one of them). category: torznab ids like 2000 movies, 5000 TV, 3000 audio. Only for finding what
+    exists; grab through `releases` + `grab` so the app tracks the download."""
+    rows = [{k: v for k, v in r.items() if k != 'link'} for r in jackett_rows(query, indexer, category)]
     return out({'count': len(rows), 'results': rows[:top]})
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a: Any, **k: Any) -> None:
+        return None
+
+
+@tool()
+def jackett_grab(query: str, title: str, confirm: bool = False) -> str:
+    """Download a release only `jackett_search` finds (the app's own `releases` does not list it): the same query, and the release's full
+    title. Goes straight to Deluge, so no app tracks it: when finished use `import_movie` or `import_pack`. Refuses trackers under the
+    seeding rule (grab those through the app). Without confirm: what it would add. Only what the user asked for or approved."""
+    hits = [r for r in jackett_rows(query) if r['title'] == title and r['link']]
+    if not hits:
+        return 'no result with exactly that title'
+    ok = [r for r in hits if not strict(r['indexer'] or '')]
+    if not ok:
+        return 'refused: that is from a tracker under the seeding rule; use `releases` and `grab`'
+    r = ok[0]
+    show = {k: v for k, v in r.items() if k != 'link'}
+    if not confirm:
+        return out({'would_add': show, 'note': 'nothing done; call again with confirm=True'})
+    link, blob = r['link'], b''
+    if not link.startswith('magnet:'):
+        try:
+            blob = urllib.request.build_opener(NoRedirect).open(link, timeout=90).read()
+        except urllib.error.HTTPError as e:   # Jackett answers some with a redirect to the magnet
+            link = e.headers.get('Location') or ''
+            if e.code not in (301, 302, 303, 307, 308) or not link.startswith('magnet:'):
+                raise RuntimeError('Jackett did not give the torrent (HTTP %d)' % e.code) from None
+    if blob and not blob.startswith(b'd'):
+        raise RuntimeError('what Jackett gave is not a torrent file')
+    h = deluge_rpc(('core.add_torrent_file', 'release.torrent', base64.b64encode(blob).decode(), {}) if blob else ('core.add_torrent_magnet', link, {}))[0]
+    return out({'added': show, 'hash': h, 'note': 'follow with `deluge`; import it when finished'})
 
 
 @tool()
