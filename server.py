@@ -551,15 +551,37 @@ def history(app: str, limit: int = 30, event: str = '', item_id: int = 0) -> str
     return out(rows[:limit])
 
 
+def plex_people() -> dict:
+    """Account id -> name, as Plex's server knows them."""
+    return {a.get('id'): a.get('name') or 'account %s' % a.get('id') for a in plex('/accounts').get('Account', [])}
+
+
+def plex_title(x: dict) -> str:
+    return (x.get('grandparentTitle') + ' - ' if x.get('grandparentTitle') else '') + x.get('title', '')
+
+
+@tool()
+def plex_now() -> str:
+    """Who is using Plex right now: person, title, how far in, playing or paused, player, at home or away, and whether
+    the video is sent as is or converted. Read only."""
+    rows = []
+    for x in plex('/status/sessions').get('Metadata', []):
+        pl, tr = x.get('Player') or {}, x.get('TranscodeSession')
+        rows.append({'who': (x.get('User') or {}).get('title'), 'title': plex_title(x), 'type': x.get('type'), 'state': pl.get('state'),
+                     'minute': '%d of %d' % (x.get('viewOffset', 0) // 60000, x.get('duration', 0) // 60000),
+                     'player': ' / '.join(v for v in (pl.get('product'), pl.get('title')) if v), 'home': pl.get('local'),
+                     'video': 'as is' if not tr else 'converted' if tr.get('videoDecision') == 'transcode' else 'as is, repackaged'})
+    return out(rows or 'nobody is playing anything')
+
+
 @tool()
 def plex_history(limit: int = 30) -> str:
     """What was watched or played recently in Plex (newest first)."""
     import datetime
-    rows = []
+    rows, who = [], plex_people()
     for h in plex('/status/sessions/history/all?sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=%d' % limit).get('Metadata', []):
         rows.append({'when': datetime.datetime.fromtimestamp(h['viewedAt']).isoformat()[:16], 'type': h.get('type'),
-                     'title': (h.get('grandparentTitle') + ' - ' if h.get('grandparentTitle') else '') + h.get('title', ''),
-                     'account': h.get('accountID')})
+                     'title': plex_title(h), 'who': who.get(h.get('accountID'), h.get('accountID'))})
     return out(rows)
 
 

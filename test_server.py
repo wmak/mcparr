@@ -548,6 +548,17 @@ for path, good in (('/data/M/a.mkv', 1), ('/data/torrents/a.mkv', 0), ('/data/..
 # paths translate between an app and Plex by the settings
 s.ROOTS['sonarr'], s.PLEX_ROOTS['sonarr'] = '/tv/', '/media/shows/'
 assert s.in_plex('sonarr', '/tv/Show/a.mkv') == '/media/shows/Show/a.mkv' and s.in_plex('sonarr', '/other/a.mkv') == '/other/a.mkv'
+# who is watching now, and names in the history
+REAL_PLEX, SESS = s.plex, {'Metadata': [{'grandparentTitle': 'Show', 'title': 'Pilot', 'type': 'episode', 'viewOffset': 600000, 'duration': 2700000,
+    'User': {'title': 'ann'}, 'Player': {'state': 'paused', 'title': 'TV', 'product': 'Plex Web', 'local': True, 'address': '192.0.2.7'},
+    'TranscodeSession': {'videoDecision': 'transcode'}}]}
+s.plex = lambda path, method='GET': (SESS if path == '/status/sessions' else {'Account': [{'id': 1, 'name': 'ann'}]} if path == '/accounts'
+    else {'Metadata': [{'viewedAt': 0, 'title': 'Film', 'accountID': 1}, {'viewedAt': 0, 'title': 'Film', 'accountID': 9}]})
+now = json.loads(s.plex_now())[0]
+assert (now['who'], now['title'], now['minute'], now['state'], now['video']) == ('ann', 'Show - Pilot', '10 of 45', 'paused', 'converted') and '192.0.2.7' not in str(now)
+assert [h['who'] for h in json.loads(s.plex_history())] == ['ann', 9]
+SESS = {}; assert 'nobody' in s.plex_now()
+s.plex = REAL_PLEX
 # a service that is not set up says so
 del s.APPS['lidarr']
 try: REAL_CALL('lidarr', '/artist'); raise SystemExit('no error')
