@@ -233,6 +233,14 @@ s.import_movie('ab', 3, confirm=True)
 assert sent[0][1]['importMode'] == 'copy' and sent[0][1]['files'][0]['path'].endswith('/a.mkv') and sent[0][1]['files'][0]['movieId'] == 3
 sent.clear(); box['found'].append(M('b.mkv', 7))
 assert 'unclear' in s.import_movie('ab', 3, confirm=True) and not sent
+box['found'], REAL_RPC = [{**M('a.mkv', 8), 'languages': [{'name': 'Unknown'}]}], s.deluge_rpc   # its torrent already left Deluge
+s.deluge_rpc = lambda *c: [{'x': {'name': 'still here'}}]
+assert 'nothing done' in s.import_movie('', 3) and 'nothing done' in s.import_movie('ab', 3, name='a') and 'only the file' in s.import_movie('', 3, name='../a')
+assert 'still in Deluge' in s.import_movie('', 3, name='still here', confirm=True) and not sent
+W['movie']['originalLanguage'] = {'id': 8, 'name': 'Japanese'}
+s.import_movie('', 3, name='a.mkv', confirm=True)
+assert sent[0][1]['importMode'] == 'copy' and sent[0][1]['files'][0]['languages'] == [{'id': 8, 'name': 'Japanese'}] and 'downloadId' not in sent[0][1]['files'][0]
+s.deluge_rpc = REAL_RPC; sent.clear()
 W['movie']['hasFile'] = True
 assert 'already has' in s.import_movie('ab', 3, confirm=True) and not sent
 

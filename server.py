@@ -1513,11 +1513,21 @@ def extras_back(command: int) -> None:
 
 
 @tool()
-def import_movie(torrent_hash: str, movie_id: int, replace: bool = False, confirm: bool = False) -> str:
+def import_movie(torrent_hash: str, movie_id: int, replace: bool = False, confirm: bool = False, name: str = '') -> str:
     """Import a finished movie torrent Radarr could not match, as this Radarr movie id. Takes the one main video; copies, so the
     torrent keeps seeding. Without confirm: the plan only; check that file and title belong together. replace=True if the movie already has a file (ask the user).
+    name: for a download whose torrent has already left Deluge: its exact file or folder name in the finished folder, with torrent_hash ''.
     Follow with `import_status`, then check with `plex_item`."""
-    t = torrent_data(torrent_hash)
+    if bool(name) == bool(torrent_hash):
+        return 'nothing done: give torrent_hash, or name for a finished download no longer in Deluge'
+    if name:
+        if '/' in name or '\\' in name or name in ('.', '..'):
+            return 'nothing done: name is only the file or folder name'
+        if any(x['name'] == name for x in deluge_rpc(('core.get_torrents_status', {}, TORRENT_KEYS))[0].values()):
+            return 'nothing done: that torrent is still in Deluge; use its torrent_hash'
+        t = {'name': name, 'progress': 100, 'save_path': FINISHED}
+    else:
+        t = torrent_data(torrent_hash)
     if t['progress'] < 100 or t['save_path'].rstrip('/') != FINISHED:
         return 'not ready: %.1f%% done, in %s (needs 100%% and %s; see deluge_to_finished)' % (t['progress'], t['save_path'], FINISHED)
     m = call('radarr', '/movie/%d' % movie_id)
@@ -1530,6 +1540,8 @@ def import_movie(torrent_hash: str, movie_id: int, replace: bool = False, confir
     if len(found) > 1 and found[1]['size'] > found[0]['size'] / 3:
         return out({'refused': 'more than one large video, so the movie is unclear', 'files': ['%s, %.1f GB' % (x['path'], x['size'] / 1e9) for x in found[:10]]})
     f = found[0]
+    if [x['name'] for x in f.get('languages') or []] == ['Unknown'] and m.get('originalLanguage'):
+        f['languages'] = [m['originalLanguage']]
     root = max((x for x in call('radarr', '/rootfolder') if m['path'].startswith(x['path'])), key=lambda x: len(x['path']))
     plan = {'file': f['path'], 'as': '%s (%s), id %d' % (m['title'], m['year'], m['id']), 'gb': round(f['size'] / 1e9, 2), 'quality': f['quality']['quality']['name'],
             'languages': [x['name'] for x in f.get('languages') or []], 'replaces_existing': m['hasFile'], 'free_gb': round(root['freeSpace'] / 1e9),
@@ -1540,7 +1552,7 @@ def import_movie(torrent_hash: str, movie_id: int, replace: bool = False, confir
         return out({'plan': plan, 'note': 'nothing done; call again with confirm=True'})
     item = {'path': f['path'], 'folderName': f.get('folderName'), 'movieId': m['id'], 'quality': f['quality'], 'languages': f['languages'],
             'releaseGroup': f.get('releaseGroup') or '', 'indexerFlags': f.get('indexerFlags', 0)}
-    if cleanup_safe(t) and any((x.get('downloadId') or '').lower() == torrent_hash.lower() for x in queue_of('radarr')):
+    if torrent_hash and cleanup_safe(t) and any((x.get('downloadId') or '').lower() == torrent_hash.lower() for x in queue_of('radarr')):
         item['downloadId'] = torrent_hash.upper()  # so the queue entry clears too
     c = call('radarr', '/command', {'name': 'ManualImport', 'importMode': 'copy', 'files': [item]})
     return out({'started': c['id'], 'plan': plan, 'note': 'follow with import_status'})
