@@ -572,6 +572,16 @@ ST = [{'id': 1, 'streamType': 2, 'languageCode': 'eng', 'channels': 6, 'selected
       {'id': 5, 'streamType': 3, 'languageCode': 'eng', 'title': 'SDH'}, {'id': 6, 'streamType': 3, 'languageCode': 'eng'}]
 assert [x['id'] for x in s.best_tracks(ST, {'jpn'})] == [3, 6]
 assert s.best_tracks(ST[:2] + ST[3:4], {'jpn'}) == (None, None)
+# a label Plex does not know ('jap') leaves languageCode empty and is only in the tag
+JAP = [{'id': 1, 'streamType': 2, 'languageCode': '', 'languageTag': 'jap'}, {'id': 2, 'streamType': 3, 'languageCode': 'eng'}]
+assert [x['id'] for x in s.best_tracks(JAP, {'jpn', 'jap'})] == [1, 2] and s.best_tracks(JAP, {'kor'})[0] is None
+# a film mostly in another language than the one listed
+assert s.spoken({'tmdbId': 110415, 'originalLanguage': {'name': 'Korean'}}) == 'English' and s.spoken({'tmdbId': 1, 'originalLanguage': {'name': 'Korean'}}) == 'Korean'
+# a torrent imported without a record: every video needs its own library file of the same size
+V = [{'path': 'a.mkv', 'size': 10}, {'path': 'b.mkv', 'size': 10}, {'path': 'c.mkv', 'size': 12}]
+assert s.unmatched(V, [10, 10, 12, 99]) == [] and s.unmatched(V, [10, 12]) == ['b.mkv'] and s.unmatched(V, []) == ['a.mkv', 'b.mkv', 'c.mkv']
+assert s.unmatched([{'path': 'z', 'size': 0}], [0]) == ['z']
+assert s.CREDITLESS.search('Show - NCOP1 -.mkv') and s.CREDITLESS.search('NCED.mkv') and not s.CREDITLESS.search('Show - S01E01 - Sync Operation.mkv')
 PUTS, OLD = [], (s.plex, s.call, dict(s.SECTIONS))
 s.SECTIONS['movie'] = '1'
 s.call = lambda app, path, *a, **k: [{'tmdbId': 7, 'originalLanguage': {'name': 'Japanese'}}]

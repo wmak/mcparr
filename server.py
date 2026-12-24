@@ -1654,10 +1654,26 @@ def import_status(app: str = 'all', command_id: int = 0) -> str:
     return out(res)
 
 
+CREDITLESS = re.compile(r'\bNC ?(OP|ED)\d*\b', re.I)   # creditless openings and endings, which no app imports
+
+
+def unmatched(videos: list[dict], sizes: list[int]) -> list[str]:
+    """The videos with no library file of exactly their size; each library file answers for one video only."""
+    left, lone = list(sizes), []
+    for f in videos:
+        if f['size'] and f['size'] in left:
+            left.remove(f['size'])
+        else:
+            lone.append(f['path'])
+    return lone
+
+
 @tool()
-def deluge_remove(torrent_hash: str, confirm: bool = False) -> str:
+def deluge_remove(torrent_hash: str, confirm: bool = False, sonarr_id: int = 0, radarr_id: int = 0) -> str:
     """Remove one torrent and its download copy from Deluge; library files stay. Refuses, with no override, when the
-    seeding rule protects it, and when no app's history shows that it was imported. Without confirm it only reports. Ask the user first."""
+    seeding rule protects it, and when no app's history shows that it was imported. Without confirm it only reports. Ask the user first.
+    sonarr_id / radarr_id: for one imported without a record: the show or movie it went to. Every video in the torrent must then
+    match a different library file of that title to the byte."""
     h = torrent_hash.lower()
     t = torrent_data(h)
     why = seed_protection(t)
@@ -1665,16 +1681,29 @@ def deluge_remove(torrent_hash: str, confirm: bool = False) -> str:
         return out({'refused': why, 'torrent': t['name']})
     done = [a for a in APPS if any((x.get('downloadId') or '').lower() == h and 'mported' in x.get('eventType', '')
                                    for x in call(a, '/history?pageSize=200&downloadId=' + h.upper())['records'])]
-    if not done:
-        return out({'refused': 'no app has a record of importing it, so this could be the only copy', 'torrent': t['name']})
+    if not done and not (sonarr_id or radarr_id):
+        return out({'refused': 'no app has a record of importing it, so this could be the only copy', 'torrent': t['name'],
+                    'note': 'if it was imported by hand, give sonarr_id or radarr_id to compare its files with the library'})
     videos = [f for f in deluge_rpc(('core.get_torrent_status', h, ['files']))[0].get('files') or []
               if re.search(r'(?i)\.(mkv|mp4|avi|m4v|ts|wmv|mov)$', f['path']) and not is_sample(f['path'], f['size'])]
+    if not done:
+        have = [f['size'] for f in (call('sonarr', '/episodefile?seriesId=%d' % sonarr_id) if sonarr_id else [call('radarr', '/movie/%d' % radarr_id).get('movieFile') or {'size': 0}])]
+        clips = [f['path'].rsplit('/', 1)[-1] for f in videos if CREDITLESS.search(f['path'].rsplit('/', 1)[-1])]
+        videos = [f for f in videos if f['path'].rsplit('/', 1)[-1] not in clips]
+        lone = unmatched(videos, have)
+        if lone or not videos:
+            return out({'refused': '%d of its %d videos are not in the library at the same size, so this could be the only copy' % (len(lone), len(videos)),
+                        'not_in_library': lone[:10], 'torrent': t['name']})
+        done = ['sonarr' if sonarr_id else 'radarr']
+        videos = []   # each one is accounted for: the count from history below does not apply
+    else:
+        clips = []
     took = {(x.get('data') or {}).get('droppedPath') or x.get('id') for a in done for x in call(a, '/history?pageSize=1000&downloadId=' + h.upper())['records']
             if 'mported' in x.get('eventType', '')}
     if len(videos) > 1 and len(took) < len(videos):
         return out({'refused': 'only %d of its %d video files were imported, so the rest could be the only copy' % (len(took), len(videos)), 'torrent': t['name']})
     if not confirm:
-        return out({'would_remove': t['name'], 'gb': round(t['total_size'] / 1e9, 2), 'imported_by': done, 'note': 'call again with confirm=True'})
+        return out({'would_remove': t['name'], 'gb': round(t['total_size'] / 1e9, 2), 'imported_by': done, **({'creditless_clips_deleted_too': clips} if clips else {}), 'note': 'call again with confirm=True'})
     why = seed_protection(torrent_data(h))
     if why:
         return out({'refused': why, 'torrent': t['name']})
@@ -1716,6 +1745,19 @@ LANGS = {'English': 'eng', 'Japanese': 'jpn jap', 'Chinese': 'chi zho yue cmn', 
          'Vietnamese': 'vie', 'Indonesian': 'ind', 'Hebrew': 'heb', 'Czech': 'cze ces', 'Hungarian': 'hun', 'Greek': 'gre ell'}
 
 
+# films whose listed original language is not the one mostly spoken in them, by TMDb id
+SPOKEN = {110415: 'English'}   # Snowpiercer: a Korean production, filmed mostly in English
+
+
+def spoken(movie: dict) -> str:
+    return SPOKEN.get(movie.get('tmdbId') or 0) or (movie.get('originalLanguage') or {}).get('name', '')
+
+
+def code_of(stream: dict) -> str:
+    """A Plex stream's language code. Plex leaves it empty for a label it does not know ('jap'), which is then in the tag."""
+    return stream.get('languageCode') or stream.get('languageTag') or ''
+
+
 def language_problem(original: str, info: dict, subs: list[str] | None = None) -> str:
     """Against the user's rule: original-language audio, with English subtitles when that isn't English."""
     want = set(LANGS.get(original, '').split())
@@ -1739,7 +1781,7 @@ def language_check(app: str = 'all') -> str:
         res['movies'] = []
         px = {guids(x).get('tmdb'): x for x in plex('/library/sections/%s/all?includeGuids=1' % section('movie')).get('Metadata', [])}
         for m in call('radarr', '/movie'):
-            lang, info = (m.get('originalLanguage') or {}).get('name', ''), (m.get('movieFile') or {}).get('mediaInfo') or {}
+            lang, info = spoken(m), (m.get('movieFile') or {}).get('mediaInfo') or {}
             if not m['hasFile'] or not language_problem(lang, info):
                 continue
             at = px.get(str(m['tmdbId']))
@@ -1775,7 +1817,7 @@ def stream_name(x: dict) -> str:
 
 def best_tracks(streams: list[dict], codes: set[str]) -> tuple[dict | None, dict | None]:
     """(audio in one of these languages, full English subtitles): commentary is never picked, nor are subtitles for signs only."""
-    audio = [x for x in streams if x['streamType'] == 2 and x.get('languageCode') in codes and 'comment' not in stream_name(x).lower()]
+    audio = [x for x in streams if x['streamType'] == 2 and code_of(x) in codes and 'comment' not in stream_name(x).lower()]
     subs = [x for x in streams if x['streamType'] == 3 and x.get('languageCode') == 'eng' and not x.get('forced')
             and not re.search(r'\b(signs?|songs?|forced|comment\w*)\b', stream_name(x), re.I)]
     audio.sort(key=lambda x: (-(x.get('channels') or 0), x.get('index') or 0))
@@ -1793,7 +1835,7 @@ def plex_tracks(language: str = 'Japanese', plex_id: int = 0, confirm: bool = Fa
         raise ValueError('language must be one of ' + ', '.join(sorted(LANGS)))
     px = {guids(x).get('tmdb'): x['ratingKey'] for x in plex('/library/sections/%s/all?includeGuids=1' % section('movie')).get('Metadata', [])}
     keys = [str(plex_id)] if plex_id else [px[str(m['tmdbId'])] for m in call('radarr', '/movie')
-                                           if (m.get('originalLanguage') or {}).get('name') == language and str(m['tmdbId']) in px]
+                                           if spoken(m) == language and str(m['tmdbId']) in px]
     fixable, lacking, fine = [], [], 0
     for i in range(0, len(keys), 50):
         for m in plex('/library/metadata/' + ','.join(keys[i:i + 50])).get('Metadata', []):
@@ -1806,7 +1848,7 @@ def plex_tracks(language: str = 'Japanese', plex_id: int = 0, confirm: bool = Fa
                 if not a or not sub:
                     lacking.append({**row, 'lacks': ' and '.join(x for x in ('' if a else language + ' audio', '' if sub else 'English subtitles') if x),
                                     'audio': [stream_name(x) for x in st if x['streamType'] == 2], 'subtitles': [stream_name(x) for x in st if x['streamType'] == 3][:8]})
-                want = {'audioStreamID': a and (on[2] or {}).get('languageCode') not in codes and a['id'],
+                want = {'audioStreamID': a and code_of(on[2] or {}) not in codes and a['id'],
                         'subtitleStreamID': sub and (a or (on[2] or {}).get('languageCode') != 'eng') and (on[3] or {}).get('languageCode') != 'eng' and sub['id']}
                 want = {k: v for k, v in want.items() if v}
                 if not want:
