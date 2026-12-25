@@ -604,6 +604,17 @@ assert (now['who'], now['title'], now['minute'], now['state'], now['video']) == 
 assert [h['who'] for h in json.loads(s.plex_history())] == ['ann', 9]
 SESS = {}; assert 'nobody' in s.plex_now()
 s.plex = REAL_PLEX
+# directors: films without a file count, only the owner's plays do
+OLD = (s.plex, s.call, dict(s.SECTIONS)); s.SECTIONS['movie'] = '1'
+FILMS = [{'id': i, 'title': 'F%d' % i, 'year': 2000 + i, 'tmdbId': i, 'hasFile': i != 3} for i in (1, 2, 3, 4)]
+s.call = lambda app, path, *a, **k: FILMS if path == '/movie' else [] if path.endswith('=4') else [{'job': 'Director', 'personTmdbId': 5, 'personName': 'Ann Lee'},
+    {'job': 'Writer', 'personTmdbId': 6, 'personName': 'Bo'}]
+s.plex = lambda path, method='GET': {'Metadata': [{'type': 'movie', 'accountID': 1, 'title': 'F3'}, {'type': 'movie', 'accountID': 2, 'title': 'F2', 'ratingKey': '22'}]
+    if 'history' in path else [{'ratingKey': '11', 'viewCount': 1, 'Guid': [{'id': 'tmdb://1'}]}, {'ratingKey': '22', 'Guid': [{'id': 'tmdb://2'}]}]}
+r = json.loads(s.directors())
+assert r['without_a_director'] == 1 and r['directors'] == [{'director': 'Ann Lee', 'films': 3, 'watched': 2, 'titles': ['F1 (2001), watched', 'F2 (2002)', 'F3 (2003), watched, no file']}]
+assert not json.loads(s.directors(4))['directors'] and json.loads(s.directors(4, 'ann'))['directors']
+s.plex, s.call = OLD[:2]; s.SECTIONS.clear(); s.SECTIONS.update(OLD[2])
 # a service that is not set up says so
 del s.APPS['lidarr']
 try: REAL_CALL('lidarr', '/artist'); raise SystemExit('no error')

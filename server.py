@@ -1739,6 +1739,35 @@ def unwatched(kind: str = 'movies', min_gb: float = 0, older_than_days: int = 30
     return out({'never_played': len(rows), 'total_gb': round(sum(r['gb'] or 0 for r in rows)), 'items': rows[:limit]})
 
 
+@tool()
+def directors(min_films: int = 3, name: str = '') -> str:
+    """Who directed the films on the user's Radarr list, most films first, with what the owner has watched: for finding the directors
+    they like. Counts films whose file is gone too. name: only directors with this in their name, however few films they have."""
+    from concurrent.futures import ThreadPoolExecutor
+    movies = call('radarr', '/movie')
+    hist = plex('/status/sessions/history/all?X-Plex-Container-Start=0&X-Plex-Container-Size=100000').get('Metadata', [])
+    # the owner is account 1; titles too, since a film that was deleted has lost its Plex id
+    mine = [h for h in hist if h.get('type') == 'movie' and h.get('accountID') == 1]
+    keys, titles = {str(h.get('ratingKey')) for h in mine}, {norm(h.get('title') or '') for h in mine}
+    watched = {guids(m).get('tmdb') for m in plex('/library/sections/%s/all?type=1&includeGuids=1' % section('movie')).get('Metadata', [])
+               if m.get('viewCount') or m['ratingKey'] in keys}
+    with ThreadPoolExecutor(8) as pool:
+        credits = list(pool.map(lambda m: call('radarr', '/credit?movieId=%d' % m['id']), movies))
+    people: dict[int, dict] = {}
+    for m, crew in zip(movies, credits):
+        for pid, who in {c['personTmdbId']: c['personName'] for c in crew if c.get('job') == 'Director'}.items():
+            seen = str(m.get('tmdbId')) in watched or (not m.get('hasFile') and norm(m['title']) in titles)
+            people.setdefault(pid, {'director': who, 'films': []})['films'].append((m.get('year') or 0, m['title'], seen, bool(m.get('hasFile'))))
+    rows = []
+    for d in people.values():
+        if norm(name) in norm(d['director']) if name else len(d['films']) >= min_films:
+            films = sorted(d['films'])
+            rows.append({'director': d['director'], 'films': len(films), 'watched': sum(f[2] for f in films), 'titles': [
+                '%s (%s)%s%s' % (t, y, ', watched' if w else '', '' if f else ', no file') for y, t, w, f in films]})
+    rows.sort(key=lambda r: (-r['films'], -r['watched'], r['director']))
+    return out({'movies': len(movies), 'without_a_director': sum(not any(c.get('job') == 'Director' for c in x) for x in credits), 'directors': rows})
+
+
 LANGS = {'English': 'eng', 'Japanese': 'jpn jap', 'Chinese': 'chi zho yue cmn', 'Korean': 'kor', 'French': 'fre fra', 'German': 'ger deu', 'Spanish': 'spa',
          'Italian': 'ita', 'Portuguese': 'por', 'Russian': 'rus', 'Swedish': 'swe', 'Danish': 'dan', 'Norwegian': 'nor nob', 'Thai': 'tha tai',
          'Hindi': 'hin', 'Polish': 'pol', 'Dutch': 'dut nld', 'Turkish': 'tur', 'Finnish': 'fin', 'Arabic': 'ara', 'Persian': 'per fas',
