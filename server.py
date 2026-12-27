@@ -1671,10 +1671,24 @@ def unmatched(videos: list[dict], sizes: list[int]) -> list[str]:
     return lone
 
 
+def never_started(h: str) -> bool:
+    """Whether Deluge has no data at all for this torrent. A figure that is missing or odd counts as having some."""
+    x = deluge_rpc(('core.get_torrent_status', h, ['total_done', 'all_time_download', 'progress', 'state']))[0]
+    zero = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0
+    return x.get('state') in ('Downloading', 'Paused', 'Queued') and all(zero(x.get(k)) for k in ('total_done', 'all_time_download', 'progress'))
+
+
+def drop_torrent(h: str, name: str) -> str:
+    deluge_rpc(('core.remove_torrent', h, True))
+    time.sleep(3)
+    gone = h not in deluge_rpc(('core.get_torrents_status', {}, ['name']))[0]
+    return ('removed ' if gone else 'STILL IN DELUGE: ') + name
+
+
 @tool()
 def deluge_remove(torrent_hash: str, confirm: bool = False, sonarr_id: int = 0, radarr_id: int = 0) -> str:
     """Remove one torrent and its download copy from Deluge; library files stay. Refuses, with no override, when the
-    seeding rule protects it, and when no app's history shows that it was imported. Without confirm it only reports. Ask the user first.
+    seeding rule protects it, and when no app's history shows that it was imported (unless it never downloaded anything). Without confirm it only reports. Ask the user first.
     sonarr_id / radarr_id: for one imported without a record: the show or movie it went to. Every video in the torrent must then
     match a different library file of that title to the byte."""
     h = torrent_hash.lower()
@@ -1684,6 +1698,10 @@ def deluge_remove(torrent_hash: str, confirm: bool = False, sonarr_id: int = 0, 
         return out({'refused': why, 'torrent': t['name']})
     done = [a for a in APPS if any((x.get('downloadId') or '').lower() == h and 'mported' in x.get('eventType', '')
                                    for x in call(a, '/history?pageSize=200&downloadId=' + h.upper())['records'])]
+    if not done and never_started(h):
+        if not confirm:
+            return out({'would_remove': t['name'], 'gb': 0, 'why': 'it never downloaded anything', 'note': 'call again with confirm=True'})
+        return drop_torrent(h, t['name'])
     if not done and not (sonarr_id or radarr_id):
         return out({'refused': 'no app has a record of importing it, so this could be the only copy', 'torrent': t['name'],
                     'note': 'if it was imported by hand, give sonarr_id or radarr_id to compare its files with the library'})
@@ -1710,10 +1728,7 @@ def deluge_remove(torrent_hash: str, confirm: bool = False, sonarr_id: int = 0, 
     why = seed_protection(torrent_data(h))
     if why:
         return out({'refused': why, 'torrent': t['name']})
-    deluge_rpc(('core.remove_torrent', h, True))
-    time.sleep(3)
-    gone = h not in deluge_rpc(('core.get_torrents_status', {}, ['name']))[0]
-    return ('removed ' if gone else 'STILL IN DELUGE: ') + t['name']
+    return drop_torrent(h, t['name'])
 
 
 @tool()

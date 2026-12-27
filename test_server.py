@@ -55,6 +55,15 @@ assert s.deluge_remove('ab', True).startswith('removed') and len(sent) == 1
 box['t'] = {**T, 'trackers': tl, 'seeding_time': 11 * 86400}
 assert 'would_remove' in s.deluge_remove('ab')
 
+# deluge_remove: never started, so no copy to lose; any data, an unknown figure or the seeding rule still stops it
+none = {'total_done': 0, 'all_time_download': 0, 'progress': 0.0, 'state': 'Downloading'}
+for live, change, goes in ((none, {}, True), ({**none, 'total_done': 9}, {}, False), ({**none, 'all_time_download': None}, {}, False), (none, {'trackers': tl}, False)):
+    sent.clear(); box.update(t={**T, **change}, hist=[])
+    s.deluge_rpc = lambda *c: [live] if c[0][0] == 'core.get_torrent_status' else rpc(*c)
+    assert 'would_remove' in s.deluge_remove('ab') if goes else 'refused' in s.deluge_remove('ab')
+    assert not sent and s.deluge_remove('ab', True).startswith('removed') == goes and len(sent) == goes
+s.deluge_rpc = rpc
+
 # import_pack
 sent.clear(); box['t'] = dict(T)
 box.update(found=[F('Show.S01E01.mkv'), F('Show.S01E02E03.mkv'), F('Show.S01E02.PROPER.mkv'), F('Show.S01E09.mkv'), F('extras.mkv'), F('Show.S01E04.sample.mkv')],
