@@ -1364,9 +1364,12 @@ MIN_FREE_GB = float(env.get('MIN_FREE_GB') or 200)  # never fill the library dis
 
 
 def ep_keys(name: str) -> list[tuple[int, int]]:
-    """'Show.S07E25E26.mkv' or 'S07E25-E26' -> [(7, 25), (7, 26)]"""
+    """'Show.S07E25E26.mkv' or 'S07E25-E26' -> [(7, 25), (7, 26)]; also 'Season.2.Episode.01' -> [(2, 1)]"""
     m = re.search(r'(?i)(?<![a-z0-9])S(\d{1,2})((?:[ ._-]?E\d{1,3})+)(?!\d)', name)
-    return [(int(m[1]), int(x)) for x in re.findall(r'(?i)E(\d{1,3})', m[2])] if m else []
+    if m:
+        return [(int(m[1]), int(x)) for x in re.findall(r'(?i)E(\d{1,3})', m[2])]
+    m = re.search(r'(?i)(?<![a-z0-9])Season[ ._-]?(\d{1,2})[ ._-]+(?:Episode|Ep)[ ._-]?(\d{1,3})(?!\d)', name)
+    return [(int(m[1]), int(m[2]))] if m else []
 
 
 def one_series(series: str) -> dict:
@@ -1566,7 +1569,7 @@ def import_pack(torrent_hash: str, series: str, seasons: list[int] | None = None
     Sonarr id. seasons: only these. Episodes that already have a file are left alone unless replace=True (ask the user; look at
     `show_files` first). subtitles=True: also the pack's separate .srt files; Sonarr's 'Import Extra Files' setting is turned on
     for the import and put back when it ends. remap: files named one episode that Sonarr numbers differently, e.g.
-    {"S05E01": "S00E04"} for a finale Sonarr keeps as a special (seasons then filters by the new number). Runs in the background:
+    {"S05E01": "S00E04"} for a finale Sonarr keeps as a special, or "S02E01": "S01E14" for a show Sonarr keeps as one season (seasons then filters by the new number). Runs in the background:
     follow it with `import_status`, then check with `show_files`."""
     to_key = lambda x: tuple(int(n) for n in re.fullmatch(r'(?i)s(\d+)e(\d+)', x.strip()).groups())
     try: moved = {to_key(a): to_key(b) for a, b in (remap or {}).items()}

@@ -84,6 +84,7 @@ P = s.language_problem
 assert P('Japanese', {'audioLanguages': 'eng'}) and P('Japanese', {'audioLanguages': 'jpn'}) and P('English', {'audioLanguages': 'eng'}) == ''
 assert P('Japanese', {'audioLanguages': 'jap/eng'}, ['eng (separate)']) == '' and P('Japanese', {'audioLanguages': 'und'}) == ''
 assert s.ep_keys('A.S01E01E02.mkv') == [(1, 1), (1, 2)] and s.ep_keys('movie.1080p.mkv') == []
+assert s.ep_keys('[g].Show.Season.2.Episode.01.A.Title.1080p.mkv') == [(2, 1)] and s.ep_keys('Show Season 2 1080p.mkv') == []
 
 # names
 assert s.norm('Léon & Shōgun') == 'leon and shogun' and s.norm('君の名は。') == '君の名は' and s.norm("Howl's") == 'howls'
