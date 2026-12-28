@@ -46,7 +46,7 @@ E = lambda n, has: {'id': n, 'seasonNumber': 1, 'episodeNumber': n, 'hasFile': h
 
 # deluge_remove: the 10-day rule, uploads, unimported, unconfirmed
 ok = [{'downloadId': 'AB', 'eventType': 'downloadFolderImported'}]
-for change, hist in (({'trackers': tl}, ok), ({'trackers': tl, 'seeding_time': 11 * 86400, 'total_uploaded': 1}, ok), ({'trackers': []}, ok), ({}, [])):
+for change, hist in (({'trackers': tl}, ok), ({'trackers': tl, 'seeding_time': 11 * 86400, 'total_uploaded': 1e9}, ok), ({'trackers': []}, ok), ({}, [])):
     box.update(t={**T, **change}, hist=hist)
     assert 'refused' in json.loads(s.deluge_remove('ab', True)) and not sent, change
 box.update(t=dict(T), hist=ok)
@@ -554,6 +554,9 @@ assert not s.seed_protection({**TLT, 'time_since_upload': 11 * D})              
 assert s.seed_protection({**TLT, 'seeding_time': 9 * D, 'time_since_upload': 11 * D})   # under 10 days seeded: kept
 assert s.seed_protection({**TLT, 'time_since_upload': -1}) and s.seed_protection(dict(TLT))   # unknown idle time: kept
 assert not s.seed_protection({**TLT, 'total_uploaded': 0})                           # never uploaded after 10 days: may go
+assert not s.seed_protection({**TLT, 'total_uploaded': 4e6, 'time_since_upload': D})   # an upload that rounds to 0.00 GB counts as none
+assert s.seed_protection({**TLT, 'total_uploaded': 6e6, 'time_since_upload': D})       # 0.01 GB is an upload
+assert s.seed_protection({**TLT, 'total_uploaded': 4e6, 'seeding_time': 9 * D})        # and never before 10 days
 # the seeding rule follows the settings; a private torrent is covered even when no tracker is listed
 s.SEED_TRACKERS[:] = []
 pub = {**TLT, 'time_since_upload': 0}

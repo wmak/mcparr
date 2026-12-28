@@ -8,7 +8,7 @@ Rules built in:
 - Reads are free. Anything that deletes, blocklists or calls a non-GET on the raw `api` tool needs
   confirm=True.
 - The seeding rule: a torrent from a tracker in SEED_TRACKERS, or any private one, is not removed before SEED_MIN_DAYS of seeding
-  time; one that has uploaded also stays until it has gone SEED_IDLE_DAYS without uploading. `call` checks Deluge before every
+  time; one that has uploaded (0.01 GB or more, once rounded) also stays until it has gone SEED_IDLE_DAYS without uploading. `call` checks Deluge before every
   queue removal and refuses; there is no override.
 - "database is locked" answers are retried.
 """
@@ -96,7 +96,7 @@ mcp = MCPServer(
         'profiles unless they asked for it. '
         + ('Lidarr downloads stuck on unparseable (Japanese) names: use `lidarr_autoimport` (plan first, then apply), not hand imports. ' if AUTOIMPORT else '')
         + 'HARD RULE: torrents from private trackers%s must reach %g days of seeding time before removing them can even be considered, and any that have '
-        'uploaded are left alone to build ratio until they also go %g days without uploading; check with `deluge`. ' % (
+        'uploaded (0.01 GB or more) are left alone to build ratio until they also go %g days without uploading; check with `deluge`. ' % (
             ' (always: %s)' % ', '.join(SEED_TRACKERS) if SEED_TRACKERS else '', SEED_MIN / 86400, SEED_IDLE / 86400)
         + env.get('NOTES', '')
     ),
@@ -203,7 +203,7 @@ def seed_protection(t: dict, indexer: str = '') -> str:
         return ''
     up, seeded, idle = t.get('total_uploaded'), t.get('seeding_time'), t.get('time_since_upload')
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
-    if not num(up) or up > 0:
+    if not num(up) or round(up / 1e9, 2) > 0:   # a few MB, shown as 0.0 GB, counts as no upload
         # uploaded: kept to build ratio, until it has seeded long enough AND gone long enough without uploading anything
         if num(up) and num(seeded) and seeded >= SEED_MIN and num(idle) and idle >= SEED_IDLE:
             return ''
