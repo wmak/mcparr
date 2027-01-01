@@ -1685,6 +1685,67 @@ def drop_torrent(h: str, name: str) -> str:
     return ('removed ' if gone else 'STILL IN DELUGE: ') + name
 
 
+RISKY = re.compile(r'\.(zip|zipx|7z|exe|scr|lnk|bat|cmd|msi|vbs|ps1|com|jar|apk)$', re.I)   # .rar is left out: real scene releases use it
+VIDEO_FILE = re.compile(r'\.(mkv|mp4|avi|m4v|ts|m2ts|wmv|mov)$', re.I)
+
+
+def fake_files(files: list[dict]) -> str:
+    """Why a download's file list looks fake, or ''. files: [{path, size}]."""
+    total = sum(f['size'] for f in files) or 1
+    risky = [f for f in files if RISKY.search(f['path'])]
+    if not risky:
+        return ''
+    names = ', '.join(sorted({f['path'].rsplit('/', 1)[-1] for f in risky})[:3])
+    if any(not re.search(r'\.(zip|7z)$', f['path'], re.I) for f in risky):
+        return 'holds a program: ' + names
+    # a real release may carry a small zip of subtitles or artwork beside its video
+    video = max((f['size'] for f in files if VIDEO_FILE.search(f['path'])), default=0)
+    return '' if video > total / 2 else 'an archive in place of the video: ' + names
+
+
+def minutes(run: str | None) -> float:
+    """'1:02:30' or '5:27' in minutes."""
+    try:
+        return sum(int(x) * 60 ** i for i, x in enumerate(reversed((run or '').split(':')))) / 60
+    except ValueError:
+        return 0
+
+
+@tool()
+def fakes(days: int = 14) -> str:
+    """Downloads that look fake. queue: what is downloading or stuck now whose files are a program, or an archive in place of the
+    video. imported: episodes and movies imported in the last `days` days that run under half their listed length, so a wrong or
+    junk video may be sitting in the library. Read only; ask the user before removing any."""
+    res: dict[str, list] = {'queue': [], 'imported': []}
+    seen: set[str] = set()
+    for app in [a for a in ('sonarr', 'radarr') if a in APPS]:
+        for q in queue_of(app):
+            h = (q.get('downloadId') or '').lower()
+            if not h or h in seen or q.get('protocol') != 'torrent':
+                continue
+            seen.add(h)
+            why = fake_files((deluge_rpc(('core.get_torrent_status', h, ['files']))[0] or {}).get('files') or [])
+            if why:
+                res['queue'].append({'app': app, 'queue_id': q['id'], 'title': q['title'], 'indexer': q.get('indexer'), 'problem': why})
+        since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - days * 86400))
+        key, path = ('episodeId', '/episode/%d') if app == 'sonarr' else ('movieId', '/movie/%d')
+        for i in sorted({r[key] for r in call(app, '/history/since?date=%s&eventType=downloadFolderImported' % since) if r.get(key)}):
+            try:
+                x = call(app, path % i)
+            except RuntimeError as e:
+                if '404' in str(e):
+                    continue     # removed from the app since
+                raise
+            f = x.get('episodeFile') or x.get('movieFile')
+            if not x.get('hasFile') or not f:
+                continue
+            want, run = x.get('runtime') or (x.get('series') or {}).get('runtime') or 0, (f.get('mediaInfo') or {}).get('runTime')
+            if run and want and minutes(run) < want / 2:
+                name = '%s S%02dE%02d' % ((x.get('series') or {}).get('title'), x['seasonNumber'], x['episodeNumber']) if app == 'sonarr' else x['title']
+                res['imported'].append({'app': app, 'id': i, 'title': name, 'runs': run, 'listed_minutes': want, 'file': f.get('relativePath')})
+    return out(res)
+
+
 @tool()
 def deluge_remove(torrent_hash: str, confirm: bool = False, sonarr_id: int = 0, radarr_id: int = 0) -> str:
     """Remove one torrent and its download copy from Deluge; library files stay. Refuses, with no override, when the

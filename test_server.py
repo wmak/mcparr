@@ -628,6 +628,23 @@ r = json.loads(s.directors())
 assert r['without_a_director'] == 1 and r['directors'] == [{'director': 'Ann Lee', 'films': 3, 'watched': 2, 'titles': ['F1 (2001), watched', 'F2 (2002)', 'F3 (2003), watched, no file']}]
 assert not json.loads(s.directors(4))['directors'] and json.loads(s.directors(4, 'ann'))['directors']
 s.plex, s.call = OLD[:2]; s.SECTIONS.clear(); s.SECTIONS.update(OLD[2])
+# fakes: an archive or a program in place of the video, and imports far too short
+F = lambda *fs: s.fake_files([{'path': p, 'size': z} for p, z in fs])
+assert 'archive' in F(('x/x.zip', 81), ('x/readme/readme.mkv', 29)) and 'program' in F(('x/x.mkv', 900), ('x/play.exe', 1))
+assert not F(('x/x.mkv', 900), ('x/subs.zip', 1)) and not F(('x/x.rar', 50), ('x/x.r00', 50)) and not F(('x.mkv', 9)) and not F()
+assert s.minutes('5:27') == 5.45 and s.minutes('1:02:00') == 62 and s.minutes(None) == s.minutes('odd') == 0
+OLD = (s.queue_of, s.deluge_rpc, s.call)
+s.queue_of = lambda app, extra='': [{'id': 1, 'downloadId': 'AB', 'protocol': 'torrent', 'title': 'T'}] * 2 if app == 'sonarr' else []
+s.deluge_rpc = lambda *c: [{'files': [{'path': 'a.zip', 'size': 9}]}]
+EPS = {1: '5:27', 2: '21:30'}
+def fake_call(app, path, *a, **k):
+    if 'since' in path: return [{'episodeId': i} for i in (1, 1, 2, 3)] if app == 'sonarr' else []
+    i = int(path.rsplit('/', 1)[1])
+    if i == 3: raise RuntimeError('sonarr 404')
+    return {'hasFile': True, 'runtime': 21, 'seasonNumber': 6, 'episodeNumber': i, 'series': {'title': 'Show'}, 'episodeFile': {'relativePath': 'f', 'mediaInfo': {'runTime': EPS[i]}}}
+s.call = fake_call
+r = json.loads(s.fakes()); assert len(r['queue']) == 1 and [x['title'] for x in r['imported']] == ['Show S06E01']
+s.queue_of, s.deluge_rpc, s.call = OLD
 # a service that is not set up says so
 del s.APPS['lidarr']
 try: REAL_CALL('lidarr', '/artist'); raise SystemExit('no error')
